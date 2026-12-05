@@ -6,36 +6,35 @@
 
 **GitHub Repository Link:** https://github.com/Chalantika88/yubi-challenge-bond-engine
 
-**Target Commit Hash:** b72d723e2aae23dd337b96d316a512ddf4ac359b
+**Target Commit Hash:** PASTE_COMMIT_HASH
 
 ## 1. Problem Definition
-Price fixed-income instruments deterministically and fast from term sheets and market data: cash-flow schedules, day-count fractions, accrued interest, price↔yield, risk, curve valuation, and price elasticity of demand for quoting.
+A desk needs consistent, fast prices for fixed-rate bonds. Small convention errors (day count, holiday roll, coupon entitlement) change the price, so the engine must be deterministic and testable. It also needs a view of how demand responds to the quoted price.
 
 ## 2. Solution Approach with use case
-A desk analyst:
-1. Loads a CSV of term sheets (+ optional market clean prices), a zero curve and a holiday list.
-2. Runs `make run`; each bond gets accrued, yield, Macaulay/modified duration, convexity, DV01, curve price and a rich/cheap signal.
-3. Bad rows return `ERROR` with a reason; the batch never aborts.
-4. Fits demand from quote/quantity history to get elasticity and a profit-maximising quote.
-
-Trade-offs: stdlib-only (zero dependency drift, reproducible) over NumPy speed; floats internally with `Decimal` only at quote rounding; safeguarded Newton over plain Newton (guaranteed convergence).
+A desk analyst loads term sheets, a zero curve and holidays as CSV. For each bond the engine returns accrued interest, yield from the market price, duration, convexity, DV01, a curve price and a rich/cheap difference. Invalid rows return `ERROR` with a reason without stopping the batch. Separately, a demand model estimates price elasticity from quote and quantity data.
 
 ## 3. User Interface Design
-CLI (`price`, `bench`, `demo`) with CSV in/out; no GUI, since the workload is batch.
+A command line with three commands (`price`, `bench`, `demo`) and CSV input and output. The work is batch processing, so there is no GUI.
 
 ## 4. System Architecture & Technical Approach
-Street convention: `P = Σ CF_j (1+y/f)^-(w+j)`, `w = days(settle,next coupon)/days(reference period)`; clean = dirty − accrued. ICMA/30-360 accrual is `measure(start,d)/(measure(ref)·f)`, so a regular period is exactly `1/f` even around end-of-February. Schedules are generated backward from maturity (no date drift, EOM rule, first-period stubs) and memoised with `lru_cache`. A `Plan` precomputes exponents and amounts so root-finding is a tight loop. The yield solver keeps a bracket and falls back to bisection if Newton leaves it. Curve valuation uses continuous zero rates, linear interpolation, flat extrapolation, discounting on adjusted pay dates. Elasticity: constant-elasticity demand `Q=A·P^e`, fitted by log-log OLS; optimal quote `P*=c·e/(1+e)` for `e<−1`. Batches parallelise over ordered chunks with `ProcessPoolExecutor.map`.
+* **Schedules** are generated backward from maturity, which avoids date drift, with an end-of-month rule and short first stubs. They are cached.
+* **Pricing:** `P = sum CF_j (1+y/f)^-(w+j)`, where `w` is the fraction of the current period remaining.
+* **Yield solver:** Newton's method inside a bracket, falling back to bisection when a step leaves it.
+* **Curve:** continuous zero rates, linear interpolation, discounting on adjusted payment dates.
+* **Elasticity:** `Q = A P^e`, fitted by least squares on logarithms. For `e < -1` and unit cost `c`, the profit-maximising price is `c e/(1+e)`.
+* **Batches** can run in parallel processes, returning results in input order.
 
 ## 5. Invariants, Concurrency & Edge Conditions
-Invariants (tested):
-* `price(yield(p)) = p` to 1e-9 on random books.
-* Price strictly decreasing in yield; convexity and DV01 > 0.
-* Dirty = clean + accrued; accrued = 0 on coupon dates.
-* Par bond prices at 100 on coupon dates; zero-coupon matches closed form; Macaulay duration of a zero equals its maturity.
-* Parallel output is bit-identical to serial.
-* Analytic duration/convexity match finite differences.
+Tested invariants:
+* Price to yield to price round-trips.
+* Price falls as yield rises; convexity and DV01 are positive.
+* Dirty = clean + accrued.
+* A par bond prices at 100 on a coupon date; a zero-coupon bond matches its closed form.
+* Duration and convexity match finite differences.
+* Parallel and serial results are identical.
 
-Edge cases: leap years, end-of-month schedules, first-period stubs, holiday/weekend rolls, zero coupons, negative yields, settlement on coupon/at maturity/before issue, unsolvable prices, malformed rows.
+Edge cases: leap years, month ends, short stubs, holiday rolls, coupons paid early, zero coupons, negative yields, century-long bonds, matured bonds and malformed input.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 20,000 random bonds (fixed seed, all 6 day-counts, 4 frequencies, maturities up to ~25y). Environment: Linux laptop, 16 logical CPUs, Python 3.14.4 (`make local`).
@@ -51,14 +50,17 @@ Edge cases: leap years, end-of-month schedules, first-period stubs, holiday/week
 Assumptions: settlement 2026-12-07, synthetic market prices uniform in 70–125. 5 of 20,000 were correctly rejected as unsolvable (price higher than any allowed yield can produce).
 
 ## 7. Trade-Off Analysis & Scalability Limits
-* Memory vs speed: schedule cache (≤65k entries) trades RAM for ~2× throughput.
-* Flexibility vs speed: pure Python is readable and testable but expected to be far slower than vectorised or compiled code (not measured here).
-* At 10× scale the bottleneck is Python date arithmetic and `pow` per cash-flow, not I/O. Parallel speed-up (~3.3× on 8 workers) is limited by process start-up, data passing, and per-worker cold caches. Remediation: NumPy/Rust kernel for the plan loop, precomputed schedules shared across workers, sharding by bond ID.
-* Floats can differ in the last bits across platforms; the pinned image prevents that. Exact-decimal parity would need `Decimal`.
+* **Standard library only:** easy to reproduce and read, but likely slower than vectorised or compiled code (not measured).
+* **Floats, not exact decimals:** faster, with possible last-bit differences across platforms.
+* **Schedule cache:** uses memory to avoid rebuilding schedules.
+* **At 10x load:** the expected limits are per-cash-flow Python arithmetic, process start-up and separate worker caches. Next steps would be a compiled pricing loop and sharding.
+* **Elasticity limits:** the demonstration uses synthetic data with a known answer, so it checks the fitting code, not real market behaviour. The model ignores competitor prices and market yields, which can give unrealistic quotes (144 for unit cost 99 in the demo).
+* **Entitlement simplification:** no explicit ex-coupon period is modelled.
 
 ## 8. AI Assistance Audit Log
-Tools: Claude (Anthropic) for scaffolding code, tests and this report; VS Code, Docker and Python `unittest`. I ran the tests, the benchmark and the Docker build myself.
+Tools: Claude (Anthropic) for code, tests, code review and this report; VS Code, Docker and Python `unittest`. I ran the tests, benchmark and Docker build myself.
 
 AI errors found and fixed:
-1. The first benchmark showed a ~3× "parallel" speed-up on a single-CPU machine. The second run was only benefiting from the warm schedule cache. Fix: clear the cache before timing, report cold and warm throughput separately, and print parallel numbers only when more than one CPU exists.
-2. A generated zero-length day-count test passed a degenerate reference period and raised `ValueError`. Fix: supply a real reference period in the test.
+1. The first benchmark showed a false parallel speed-up caused by a warm cache. Fix: clear the cache and report cold and warm results separately.
+2. A generated day-count test used an empty reference period and failed. Fix: supply a real period.
+3. Curve pricing counted a coupon already paid under `PRECEDING`; an AI code review found it. Fix: exclude paid coupons from yield and curve pricing, with a regression test.
