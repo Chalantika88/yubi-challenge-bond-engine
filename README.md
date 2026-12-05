@@ -1,68 +1,68 @@
-# Bond Pricing Engine (Yubi Challenge, Problem 1)
+# Yubi Challenge – Problem 1: High-Precision Bond Pricing Engine
 
-Prices fixed-rate bonds from term sheets: cash-flow schedules, day counts, accrued interest,
-price and yield, risk measures, zero-curve valuation and a price-elasticity model.
-Python standard library only.
+Deterministic, dependency-free (Python 3.12 stdlib) bond pricing engine: term-sheet
+conventions, day-counts, cash-flow schedules, yield/price solving, risk, zero-curve
+valuation, and price-elasticity-of-demand modelling.
 
-## Run it
-
-```bash
-make run          # build the Docker image and run the full demo
-```
-
-The demo prices the sample book, checks that `price(yield(p)) == p`, fits the elasticity model
-and benchmarks 20,000 synthetic bonds. It writes `out/results.csv` and `out/benchmark.json`.
+## One-command run (builds + runs end-to-end in well under 3 minutes)
 
 ```bash
-make local        # same demo without Docker (Python 3.12+)
-make test         # 54 tests
-make docker-test  # tests inside the pinned image
+make run
 ```
 
-## Price your own file
+This builds the pinned Docker image and runs `python -m bondengine demo`, which:
+1. prices the sample book (`data/sample_bonds.csv`) against `data/sample_curve.csv` and `data/holidays.csv`,
+2. self-checks the round-trip invariant `price(yield(p)) == p`,
+3. fits a price-elasticity model,
+4. benchmarks 20,000 synthetic bonds (latency percentiles, throughput).
+
+With `make local`, outputs land in `out/`. With Docker they stay inside the container.
+
+No Docker? `make local`. Tests: `make test` (50 tests, ~1 s) or `make docker-test`.
+
+## Execution flow
+
+```
+CSV term sheets ─► parse_bond ─► build_schedule (memoised) ─► build_plan(settle)
+                                                                   │
+  market clean price ─► yield_from_dirty (safeguarded Newton) ◄────┤
+  zero curve ─────────► dirty_on_curve (pay-date discounting)      │
+                                                                   ▼
+                              risk_measures (Macaulay, modified, convexity, DV01)
+                                                                   ▼
+                       analyse() ─► price_batch (ordered, parallel-safe) ─► CSV
+```
+
+## Layout
+
+```
+src/bondengine/
+  daycount.py   ACT/360, ACT/365F, ACT/ACT ISDA & ICMA, 30/360 US, 30E/360
+  calendar.py   business days, Following / ModFollowing / Preceding, month arithmetic
+  bond.py       Bond term sheet, schedule generation (stubs, EOM), accrued interest
+  pricing.py    price<->yield, risk measures, Decimal quote rounding
+  curve.py      zero curve + discounting of cash-flows on adjusted pay dates
+  elasticity.py log-log demand fit, arc elasticity, profit-maximising quote
+  engine.py     per-bond analytics + deterministic batch/parallel runner
+  cli.py        `price`, `bench`, `demo`
+tests/          50 unit / edge-case / invariant tests (unittest, no deps)
+data/           sample bonds, curve, holidays
+```
+
+## Custom run
 
 ```bash
 PYTHONPATH=src python3 -m bondengine price --bonds data/sample_bonds.csv \
-    --curve data/sample_curve.csv --holidays data/holidays.csv --settle 2026-12-07
+    --curve data/sample_curve.csv --holidays data/holidays.csv --settle 2026-12-07 --workers 4
 ```
 
-| Column | Meaning |
-|---|---|
-| `bond_id` | identifier |
-| `issue`, `maturity` | `YYYY-MM-DD` |
-| `coupon` | decimal from 0 to 1 (`0.069` = 6.9%) |
-| `freq` | 1, 2, 4 or 12 payments a year |
-| `daycount` | `ACT/360`, `ACT/365F`, `ACT/ACT ISDA`, `ACT/ACT ICMA`, `30/360 US`, `30E/360` |
-| `bdc` | `FOLLOWING`, `MODFOLLOWING`, `PRECEDING`, `NONE` |
-| `market_clean` | optional, positive clean price |
+Input columns: `bond_id,issue,maturity,coupon,freq,daycount,bdc,market_clean`
+(`coupon` is a decimal, `freq` ∈ {1,2,4,12}, `market_clean` optional).
 
-A bad row is reported in the `status` and `error` columns; the rest of the batch still runs.
+## Conventions & assumptions
 
-## How it works
-
-```
-term sheet -> schedule (cached) -> cash flows after settlement
-    market price -> yield solver -> duration, convexity, DV01
-    zero curve   -> curve price  -> rich/cheap against market
-```
-
-| File in `src/bondengine/` | Role |
-|---|---|
-| `daycount.py` | day-count conventions |
-| `calendar.py` | holidays and business-day rolling |
-| `bond.py` | term sheet, schedule, accrued interest |
-| `pricing.py` | price, yield, risk |
-| `curve.py` | zero curve discounting |
-| `elasticity.py` | demand model |
-| `engine.py` | single-bond and batch analysis |
-| `cli.py` | `price`, `bench`, `demo` commands |
-
-## Conventions and assumptions
-
-* Yield uses street convention, compounded at the coupon frequency. Clean = dirty - accrued.
-* Accrual uses unadjusted dates. Payment dates are business-day adjusted.
-* A coupon due or paid on or before settlement is excluded. Accrued is 0 until the next period starts.
-* A coupon whose period has ended is excluded even if its payment date is still ahead.
-* Curve rates are continuously compounded, linearly interpolated and flat beyond the ends.
-* Yields are solved between -f/2 and 1000% a year (f = coupon frequency).
-* Irregular first periods are handled as short stubs only.
+* Street-convention yield with periodic compounding at coupon frequency; clean = dirty − accrued.
+* Accrual uses *unadjusted* dates; payment dates are business-day adjusted (used for curve discounting only).
+* A coupon falling on the settlement date is not received (accrued = 0 that day).
+* Yield domain: −f/2 … 1000 % p.a.; prices outside it are rejected as no-arbitrage violations.
+* Per-row errors never abort a batch; they are reported in the `status`/`error` columns.
