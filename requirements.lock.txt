@@ -1,0 +1,2 @@
+# Intentionally empty: bondengine depends only on the Python 3.12 standard library.
+# Base image is pinned in the Dockerfile (python:3.12.8-slim).
