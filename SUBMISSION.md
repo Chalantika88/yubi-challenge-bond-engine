@@ -6,7 +6,7 @@
 
 **GitHub Repository Link:** https://github.com/Chalantika88/yubi-challenge-bond-engine
 
-**Target Commit Hash:** PASTE-SHA-HERE
+**Target Commit Hash:** b72d723e2aae23dd337b96d316a512ddf4ac359b
 
 ## 1. Problem Definition
 Price fixed-income instruments deterministically and fast from term sheets and market data: cash-flow schedules, day-count fractions, accrued interest, price↔yield, risk, curve valuation, and price elasticity of demand for quoting.
