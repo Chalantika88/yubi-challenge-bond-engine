@@ -57,6 +57,8 @@ Assumptions: settlement 2026-12-07, synthetic market prices uniform in 70–125.
 * Floats can differ in the last bits across platforms; the pinned image prevents that. Exact-decimal parity would need `Decimal`.
 
 ## 8. AI Assistance Audit Log
-Tools: Claude (Anthropic) for scaffolding, tests and drafting; VS Code.
+Tools: Claude (Anthropic) for scaffolding code, tests and this report; VS Code, Docker and Python `unittest`. I ran the tests, the benchmark and the Docker build myself.
 
-Flaw found: the first benchmark reported a ~3× "parallel" speed-up on a single-CPU machine. The second run simply hit the warm schedule cache. Diagnosis: identical worker count, result differed only by cache state. Fix: clear the cache before timing, report cold and warm throughput separately, and print parallel numbers only when more than one CPU exists.
+AI errors found and fixed:
+1. The first benchmark showed a ~3× "parallel" speed-up on a single-CPU machine. The second run was only benefiting from the warm schedule cache. Fix: clear the cache before timing, report cold and warm throughput separately, and print parallel numbers only when more than one CPU exists.
+2. A generated zero-length day-count test passed a degenerate reference period and raised `ValueError`. Fix: supply a real reference period in the test.
